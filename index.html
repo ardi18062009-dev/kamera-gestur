@@ -1,1 +1,226 @@
+<!doctype html>
+<html lang="id">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>Kamera Gestur</title>
+<style>
+  html,body{margin:0;height:100%;background:#0d0b14;color:#fff;font-family:system-ui,sans-serif;overflow:hidden}
+  canvas{width:100%;height:100%;object-fit:contain;display:block}
+  video{position:fixed;width:1px;height:1px;opacity:0;pointer-events:none}
+  #layar{position:fixed;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:16px;padding:24px;text-align:center}
+  #layar[hidden],#bar[hidden]{display:none}
+  button{font:600 16px system-ui,sans-serif;padding:14px 22px;border:0;border-radius:999px;background:#ff3d7f;color:#fff}
+  button:disabled{opacity:.6}
+  #bar{position:fixed;left:0;right:0;bottom:calc(16px + env(safe-area-inset-bottom));display:flex;justify-content:center;gap:12px}
+  #bar button{background:rgba(0,0,0,.6)}
+</style>
+</head>
+<body>
+<video id="video" playsinline muted></video>
+<canvas id="kanvas"></canvas>
+<div id="layar">
+  <h1>Kamera Gestur</h1>
+  <p>🫶 dua tangan bentuk hati: hujan love<br>🤘 metal: lampu disko<br>👎 jempol ke bawah: hujan</p>
+  <button id="mulai">Mulai kamera</button>
+  <p id="status" role="status"></p>
+</div>
+<div id="bar" hidden>
+  <button id="ganti">Ganti kamera</button>
+  <button id="titik">Titik tangan</button>
+</div>
 
+<script type="module">
+const CDN = "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14";
+const MODEL = "https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/1/hand_landmarker.task";
+const TAHAN = 5; // detik efek bertahan setelah gestur tidak terdeteksi
+
+const $ = id => document.getElementById(id);
+const video = $("video"), kanvas = $("kanvas"), ctx = kanvas.getContext("2d");
+const acak = (a, b) => a + Math.random() * (b - a);
+const pilih = a => a[Math.floor(Math.random() * a.length)];
+
+/* ---------- gestur ---------- */
+const jarak = (a, b) => Math.hypot(a[0] - b[0], a[1] - b[1]);
+const statusJari = p => [[8,6],[12,10],[16,14],[20,18]]
+  .map(([t, s]) => jarak(p[0], p[t]) > jarak(p[0], p[s]) * 1.15);
+
+function gayaMetal(p) {
+  const [telunjuk, tengah, manis, kelingking] = statusJari(p);
+  return telunjuk && kelingking && !tengah && !manis;
+}
+function jempolBawah(p) {
+  if (statusJari(p).some(Boolean)) return false;
+  const dx = p[4][0] - p[2][0], dy = p[4][1] - p[2][1];
+  return jarak(p[2], p[4]) > jarak(p[0], p[9]) * 0.55 && dy > 0 && dy > Math.abs(dx)
+    && p[4][1] > Math.max(...[5,9,13,17].map(i => p[i][1]));
+}
+function bentukHati(a, b) {
+  const u = (jarak(a[0], a[9]) + jarak(b[0], b[9])) / 2;
+  return jarak(a[8], b[8]) < u * 0.7 && jarak(a[4], b[4]) < u * 0.7
+    && (a[4][1] + b[4][1]) / 2 - (a[8][1] + b[8][1]) / 2 > u * 0.35
+    && jarak(a[5], b[5]) > u * 0.5;
+}
+function deteksiGestur(tangan) {
+  if (tangan.length === 2 && bentukHati(...tangan)) return {hati:true, disko:false, hujan:false};
+  return {hati:false, disko:tangan.some(gayaMetal), hujan:tangan.some(jempolBawah)};
+}
+
+/* ---------- efek ---------- */
+let love = [], sisa = 0, tetes = [];
+
+function gambarHati(w, h, dt, t, kuat) {
+  const u = Math.min(w, h) / 540;
+  sisa += dt * 25;
+  while (sisa >= 1) {
+    sisa--;
+    love.push({x:acak(0,w), y:acak(-40,h*0.2), s:acak(10,24)*u, v:acak(0.18,0.38)*h,
+               f:acak(0,6.28), c:pilih(["#ff2850","#ff5a96","#ff96be","#dc143c"])});
+  }
+  ctx.globalAlpha = 0.9 * kuat;
+  for (const q of love) {
+    q.y += q.v * dt;
+    const x = q.x + Math.sin(t * 2.5 + q.f) * 25 * u, y = q.y, s = q.s;
+    ctx.fillStyle = q.c;
+    ctx.beginPath();
+    ctx.moveTo(x, y + s);
+    ctx.bezierCurveTo(x - s*1.6, y - s*0.1, x - s*0.8, y - s*1.2, x, y - s*0.35);
+    ctx.bezierCurveTo(x + s*0.8, y - s*1.2, x + s*1.6, y - s*0.1, x, y + s);
+    ctx.fill();
+  }
+  love = love.filter(q => q.y < h + 40);
+}
+
+function gambarDisko(w, h, dt, t, kuat) {
+  const warna = ["#ff00ff","#00ffff","#ffff00","#00ff00","#0050ff","#ff3c00"];
+  const u = Math.min(w, h) / 540, ganti = Math.floor(t * 2);
+  ctx.fillStyle = `rgba(0,0,0,${0.45 * kuat})`;
+  ctx.fillRect(0, 0, w, h);
+  ctx.globalCompositeOperation = "lighter";
+  for (let i = 0; i < 6; i++) {
+    const asal = (i + 0.5) * w / 6;
+    const ujung = asal + Math.sin(t * (1.2 + i * 0.25) + i) * w * 0.4;
+    ctx.globalAlpha = 0.35 * kuat;
+    ctx.fillStyle = warna[(i + ganti) % 6];
+    ctx.beginPath();
+    ctx.moveTo(asal, 0); ctx.lineTo(ujung - w/12, h); ctx.lineTo(ujung + w/12, h);
+    ctx.fill();
+  }
+  ctx.globalAlpha = kuat;
+  for (let i = 0; i < 45; i++) {
+    const x = acak(0, w), y = acak(0, h), r = acak(2, 6) * u;
+    ctx.fillStyle = pilih(warna);
+    ctx.beginPath(); ctx.arc(x, y, r, 0, 7); ctx.fill();
+    ctx.fillRect(x - r*2.5, y - u/2, r*5, u);
+    ctx.fillRect(x - u/2, y - r*2.5, u, r*5);
+  }
+}
+
+function gambarHujan(w, h, dt, t, kuat) {
+  const u = Math.min(w, h) / 540;
+  const baru = y => ({x:acak(0, w*1.2), y, v:acak(1.1,1.8)*h, p:acak(12,28)*u});
+  if (!tetes.length) tetes = Array.from({length:300}, () => baru(acak(-h*0.3, h)));
+  ctx.fillStyle = `rgba(30,55,90,${0.35 * kuat})`;
+  ctx.fillRect(0, 0, w, h);
+  ctx.globalAlpha = 0.8 * kuat;
+  ctx.strokeStyle = "#bedcff";
+  ctx.lineWidth = Math.max(1, 1.5 * u);
+  ctx.beginPath();
+  tetes.forEach((d, i) => {
+    d.x -= d.v * 0.15 * dt; d.y += d.v * dt;
+    ctx.moveTo(d.x, d.y); ctx.lineTo(d.x - d.p * 0.15, d.y + d.p);
+    if (d.y > h) tetes[i] = baru(acak(-80, 0));
+  });
+  ctx.stroke();
+}
+
+const EFEK = {hujan:gambarHujan, disko:gambarDisko, hati:gambarHati};
+const terakhir = {hujan:-99, disko:-99, hati:-99};
+const kuat = {hujan:0, disko:0, hati:0};
+
+/* ---------- kamera & loop ---------- */
+let detektor, aliran, arah = "user", lihatTitik = false;
+let sebelum = 0, waktuVideo = -1, tangan = [];
+
+async function bukaKamera() {
+  aliran?.getTracks().forEach(t => t.stop());
+  aliran = await navigator.mediaDevices.getUserMedia(
+    {audio:false, video:{facingMode:arah, width:{ideal:960}, height:{ideal:540}}});
+  video.srcObject = aliran;
+  await video.play();
+  waktuVideo = -1;
+}
+
+function loop(ms) {
+  requestAnimationFrame(loop);
+  const w = video.videoWidth, h = video.videoHeight;
+  if (!w) return;
+  if (kanvas.width !== w || kanvas.height !== h) {
+    kanvas.width = w; kanvas.height = h; love = []; tetes = [];
+  }
+  const t = ms / 1000, dt = Math.min(t - sebelum, 0.1);
+  sebelum = t;
+  const cermin = arah === "user";
+
+  if (video.currentTime !== waktuVideo) {
+    waktuVideo = video.currentTime;
+    tangan = detektor.detectForVideo(video, performance.now()).landmarks
+      .map(l => l.map(q => [(cermin ? 1 - q.x : q.x) * w, q.y * h]));
+    for (const [nama, ada] of Object.entries(deteksiGestur(tangan)))
+      if (ada) terakhir[nama] = t;
+  }
+
+  ctx.save();
+  if (cermin) { ctx.translate(w, 0); ctx.scale(-1, 1); }
+  ctx.drawImage(video, 0, 0, w, h);
+  ctx.restore();
+
+  for (const [nama, gambar] of Object.entries(EFEK)) {
+    const aktif = t - terakhir[nama] < TAHAN;
+    kuat[nama] = Math.min(1, Math.max(0, kuat[nama] + (aktif ? dt : -dt) * 4));
+    if (kuat[nama] > 0) { ctx.save(); gambar(w, h, dt, t, kuat[nama]); ctx.restore(); }
+    else if (nama === "hati") love = [];
+    else if (nama === "hujan") tetes = [];
+  }
+
+  if (lihatTitik) {
+    ctx.fillStyle = "#0f0";
+    for (const p of tangan) for (const [x, y] of p) ctx.fillRect(x - 3, y - 3, 6, 6);
+  }
+}
+
+$("mulai").onclick = async () => {
+  const tombol = $("mulai"), status = $("status");
+  tombol.disabled = true;
+  try {
+    if (!navigator.mediaDevices?.getUserMedia)
+      throw new Error("Kamera hanya bisa dibuka lewat alamat https://");
+    status.textContent = "Meminta izin kamera...";
+    await bukaKamera();
+    status.textContent = "Memuat pendeteksi tangan, tunggu sebentar...";
+    if (!detektor) {
+      const { FilesetResolver, HandLandmarker } = await import(CDN + "/vision_bundle.mjs");
+      const berkas = await FilesetResolver.forVisionTasks(CDN + "/wasm");
+      detektor = await HandLandmarker.createFromOptions(berkas, {
+        baseOptions:{modelAssetPath:MODEL}, runningMode:"VIDEO", numHands:2});
+    }
+    $("layar").hidden = true;
+    $("bar").hidden = false;
+    navigator.wakeLock?.request("screen").catch(() => {});
+    requestAnimationFrame(loop);
+  } catch (e) {
+    status.textContent = "Gagal: " + (e.name === "NotAllowedError"
+      ? "izin kamera ditolak. Izinkan di pengaturan situs, lalu coba lagi."
+      : e.message + ". Periksa internet, lalu coba lagi.");
+    tombol.disabled = false;
+  }
+};
+$("ganti").onclick = async () => {
+  const lama = arah;
+  arah = arah === "user" ? "environment" : "user";
+  try { await bukaKamera(); } catch { arah = lama; await bukaKamera(); }
+};
+$("titik").onclick = () => lihatTitik = !lihatTitik;
+</script>
+</body>
+</html>
